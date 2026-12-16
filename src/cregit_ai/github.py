@@ -173,12 +173,24 @@ def _is_stripped_qualifier(token: str) -> bool:
     if '"' in candidate:
         return False
     key, separator, value = candidate.partition(":")
-    if not separator or key.lower() not in {"fork", "is"} or not value:
+    if not separator:
         return False
-    values = [part for part in value.split(",") if part]
-    return bool(values) and all(
-        part.lower() in _STRIPPED_QUALIFIER_VALUES for part in values
-    )
+    key_lower = key.lower()
+    if key_lower == "fork":
+        return True
+    if key_lower != "is" or not value:
+        return False
+    for segment in value.split(","):
+        normalized = segment.lstrip("-").strip().lower()
+        if not normalized:
+            continue
+        if normalized in _STRIPPED_QUALIFIER_VALUES:
+            return True
+        if any(normalized.startswith(part) for part in _STRIPPED_QUALIFIER_VALUES):
+            return True
+        if normalized.startswith(("is:", "fork:")):
+            return True
+    return False
 
 
 def public_query(query: str) -> str:

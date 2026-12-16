@@ -14,6 +14,7 @@ from cregit_ai.github import (
     SearchRepo,
     TreeEntry,
     TreeResult,
+    public_query,
 )
 
 SHA = "a" * 40
@@ -264,6 +265,46 @@ async def test_qualifier_stripping_handles_comma_lists_and_keeps_quoted_phrases(
     await client.search(query, budget=RequestBudget(5, 5))
     assert seen[0].url.params["q"] == (
         'vector "is:private phrase" "exact phrase" python fork:false is:public'
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("x is:private,archived", "x fork:false is:public"),
+        ("x fork:false,is:public", "x fork:false is:public"),
+        ("x is:private,is:public", "x fork:false is:public"),
+        ("x is:private,something", "x fork:false is:public"),
+        ("x is:public,something", "x fork:false is:public"),
+        ("x is:fork,something", "x fork:false is:public"),
+        ("x is:true,something", "x fork:false is:public"),
+        ("x is:false,something", "x fork:false is:public"),
+        ("x is:only,something", "x fork:false is:public"),
+        ("x is:privateer", "x fork:false is:public"),
+        ("x fork:anything", "x fork:false is:public"),
+        ("x -Fork:true,only", "x fork:false is:public"),
+        ("x fork:", "x fork:false is:public"),
+        ("x is:archived", "x is:archived fork:false is:public"),
+        ("x is:archived,license:mit", "x is:archived,license:mit fork:false is:public"),
+        ('x "is:private,archived"', 'x "is:private,archived" fork:false is:public'),
+    ],
+)
+def test_public_query_strips_mixed_comma_and_prefixed_forms(query, expected):
+    assert public_query(query) == expected
+
+
+async def test_search_strips_mixed_comma_qualifiers_before_sending():
+    seen = []
+    query = (
+        'x is:private,archived fork:false,is:public is:private,is:public '
+        'is:public,something fork:only,something is:privateer '
+        'is:archived is:archived,license:mit "is:private,archived" -fork:true,is:fork'
+    )
+    client = GitHubClient(transport=httpx.MockTransport(search_handler([], seen)))
+    await client.search(query, budget=RequestBudget(5, 5))
+    assert seen[0].url.params["q"] == (
+        'x is:archived is:archived,license:mit "is:private,archived" '
+        "fork:false is:public"
     )
 
 
