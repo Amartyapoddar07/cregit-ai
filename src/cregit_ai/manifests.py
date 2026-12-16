@@ -42,6 +42,17 @@ _NPM_REMOTE_RE = re.compile(
     r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#[A-Za-z0-9_.-]+)?$)"
 )
 _SHORT_DIRECTIVES = frozenset({"-r", "-c", "-e", "-f", "-i"})
+_HASH_OPTION_RE = re.compile(r"(?:^|\s)--hash(?:=|\s+)(?P<value>\S+)")
+_PARSED_PROJECT_FIELDS = frozenset(
+    {
+        "name",
+        "version",
+        "dependencies",
+        "optional-dependencies",
+        "scripts",
+        "requires-python",
+    }
+)
 _PACKAGE_DEPENDENCY_GROUPS: tuple[tuple[str, DependencyScope], ...] = (
     ("dependencies", "runtime"),
     ("devDependencies", "dev"),
@@ -93,6 +104,21 @@ def _strip_inline_comment(line: str) -> str:
         if char == "#" and (index == 0 or line[index - 1].isspace()):
             return line[:index]
     return line
+
+
+def _split_hash_options(line: str) -> tuple[str, list[str]]:
+    parts: list[str] = []
+    values: list[str] = []
+    last = 0
+    for match in _HASH_OPTION_RE.finditer(line):
+        parts.append(line[last : match.start()])
+        last = match.end()
+        values.append(match.group("value"))
+    if not values:
+        return line, []
+    parts.append(line[last:])
+    requirement = " ".join(part.strip() for part in parts if part.strip())
+    return requirement, values
 
 
 def _parse_python_requirement(
@@ -200,6 +226,23 @@ def _parse_dependency_list(
         )
 
 
+def _poetry_has_dependency_groups(poetry: Any) -> bool:
+    if not isinstance(poetry, dict):
+        return False
+    for key in ("dependencies", "dev-dependencies"):
+        if key in poetry and poetry[key] is not None:
+            return True
+    group = poetry.get("group")
+    if isinstance(group, dict):
+        for group_table in group.values():
+            if (
+                isinstance(group_table, dict)
+                and group_table.get("dependencies") is not None
+            ):
+                return True
+    return False
+
+
 def parse_pyproject(path: str, text: str) -> ManifestSummary:
     """Parse a ``pyproject.toml`` into a manifest summary without raising."""
 
@@ -226,7 +269,10 @@ def parse_pyproject(path: str, text: str) -> ManifestSummary:
         _warn(summary.warnings, WARNING_INVALID_MANIFEST_FIELD)
     if build_system is not None and not has_build_system:
         _warn(summary.warnings, WARNING_INVALID_MANIFEST_FIELD)
-    if not has_project and (isinstance(poetry, dict) or not has_build_system):
+    if isinstance(poetry, dict):
+        if not has_project or _poetry_has_dependency_groups(poetry):
+            _warn(summary.warnings, WARNING_UNSUPPORTED_PYPROJECT_LAYOUT)
+    elif not has_project and not has_build_system:
         _warn(summary.warnings, WARNING_UNSUPPORTED_PYPROJECT_LAYOUT)
 
     if has_project:
@@ -239,6 +285,13 @@ def parse_pyproject(path: str, text: str) -> ManifestSummary:
 def _parse_pyproject_project(
     project: dict[str, Any], path: str, summary: ManifestSummary
 ) -> None:
+    dynamic = project.get("dynamic")
+    if isinstance(dynamic, list):
+        for field in dynamic:
+            if isinstance(field, str) and field.strip() in _PARSED_PROJECT_FIELDS:
+                _warn(summary.warnings, WARNING_UNSUPPORTED_PYPROJECT_LAYOUT)
+                break
+
     name = project.get("name")
     if isinstance(name, str):
         stripped = name.strip()
@@ -364,11 +417,22 @@ def parse_requirements(path: str, text: str) -> ManifestSummary:
                 )
             )
         else:
-            summary.dependencies.append(
-                _parse_python_requirement(
-                    line, source=path, scope="unknown", warnings=summary.warnings
+            requirement_line, hash_values = _split_hash_options(line)
+            if requirement_line:
+                summary.dependencies.append(
+                    _parse_python_requirement(
+                        requirement_line,
+                        source=path,
+                        scope="unknown",
+                        warnings=summary.warnings,
+                    )
                 )
-            )
+            for value in hash_values:
+                summary.dependencies.append(
+                    _parse_requirements_directive(
+                        f"--hash={value}", source=path, warnings=summary.warnings
+                    )
+                )
     return summary
 
 

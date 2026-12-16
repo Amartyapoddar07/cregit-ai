@@ -161,6 +161,51 @@ bad = 3
     ]
     assert "invalid_requirement" in summary.warnings
     assert "invalid_manifest_field" in summary.warnings
+    assert "unsupported_pyproject_layout" in summary.warnings
+
+
+def test_pyproject_hybrid_poetry_dependency_groups_warn_with_project():
+    snippets = [
+        '[tool.poetry.dependencies]\nhttpx = "^0.27"\npython = "^3.11"\n',
+        '[tool.poetry.dev-dependencies]\npytest = "^8"\n',
+        '[tool.poetry.group.dev.dependencies]\npytest = "^8"\n',
+    ]
+    for extra in snippets:
+        summary = parse_pyproject(
+            "pyproject.toml",
+            '[project]\nname = "demo"\nversion = "1.0.0"\n\n' + extra,
+        )
+        assert summary.name == "demo"
+        assert summary.dependencies == []
+        assert "unsupported_pyproject_layout" in summary.warnings, extra
+
+    metadata_only = parse_pyproject(
+        "pyproject.toml",
+        '[project]\nname = "demo"\n\n[tool.poetry]\nname = "demo"\n',
+    )
+    assert "unsupported_pyproject_layout" not in metadata_only.warnings
+
+
+def test_pyproject_dynamic_parsed_fields_warn():
+    for field in (
+        "name",
+        "version",
+        "dependencies",
+        "optional-dependencies",
+        "scripts",
+        "requires-python",
+    ):
+        summary = parse_pyproject(
+            "pyproject.toml",
+            f'[project]\nname = "x"\ndynamic = ["{field}"]\n',
+        )
+        assert "unsupported_pyproject_layout" in summary.warnings, field
+
+    unrelated = parse_pyproject(
+        "pyproject.toml",
+        '[project]\nname = "x"\ndynamic = ["description", "readme"]\n',
+    )
+    assert "unsupported_pyproject_layout" not in unrelated.warnings
 
 
 def test_pyproject_remote_dependency_is_recorded_with_warning():
@@ -276,6 +321,33 @@ def test_requirements_directives_and_invalid_lines_become_facts_and_warnings():
 
     local_editable = parse_requirements("requirements.txt", "-e .\n")
     assert local_editable.warnings == ["unsupported_requirement_directive"]
+
+
+def test_requirements_split_hashed_options_and_continuations():
+    text = (
+        "requests==2.0 --hash=sha256:aaaa\n"
+        "flask==3.0 \\\n"
+        "    --hash=sha256:bbbb \\\n"
+        "    --hash=sha256:cccc\n"
+        "werkzeug==3.0 --hash sha256:dddd\n"
+    )
+    summary = parse_requirements("requirements.txt", text)
+    assert [(d.name, d.spec) for d in summary.dependencies] == [
+        ("requests", "==2.0"),
+        ("--hash", "sha256:aaaa"),
+        ("flask", "==3.0"),
+        ("--hash", "sha256:bbbb"),
+        ("--hash", "sha256:cccc"),
+        ("werkzeug", "==3.0"),
+        ("--hash", "sha256:dddd"),
+    ]
+    assert all(
+        d.ecosystem == "python"
+        and d.scope == "unknown"
+        and d.source == "requirements.txt"
+        for d in summary.dependencies
+    )
+    assert summary.warnings == ["unsupported_requirement_directive"]
 
 
 def test_package_json_parses_all_dependency_groups_scripts_and_engines():
