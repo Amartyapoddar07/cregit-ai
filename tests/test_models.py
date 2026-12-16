@@ -35,9 +35,32 @@ def test_constraints_defaults_and_rejects_unknown_fields():
     assert c.runtime is None
     assert c.license_allow == []
     assert c.license_deny == []
-    assert "runtime" not in c.model_fields_set or c.runtime is None
+    assert c.model_dump() == {"runtime": None, "license_allow": [], "license_deny": []}
     with pytest.raises(ValidationError):
         Constraints(unknown=True)
+
+
+def test_provenance_source_is_required():
+    with pytest.raises(ValidationError):
+        DependencyFact(name="requests", spec=">=2", ecosystem="python", scope="runtime")
+    with pytest.raises(ValidationError):
+        RuntimeFact(name="python", spec=">=3.10")
+    with pytest.raises(ValidationError):
+        ScriptFact(name="demo", command="demo.cli:main")
+
+
+def test_import_cregit_ai_is_silent(tmp_path):
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import cregit_ai"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tmp_path,
+    )
+    assert result.stdout == ""
 
 
 def test_constraints_accepts_documented_fields():

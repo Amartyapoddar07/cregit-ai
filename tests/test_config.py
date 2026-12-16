@@ -86,3 +86,11 @@ def test_queries_require_one_to_five_and_preserve_order():
         validate_queries(["   "])
     with pytest.raises(ValueError):
         validate_queries(["abc\tdef"])
+    with pytest.raises(ValueError):
+        validate_queries(123)  # type: ignore[arg-type]
+
+
+def test_queries_reject_edge_control_characters():
+    for raw in ("\tabc", "abc\t", "\nabc", "abc\n", "abc\r"):
+        with pytest.raises(ValueError):
+            validate_queries([raw])

@@ -31,7 +31,10 @@ def validate_queries(queries: Sequence[str]) -> list[str]:
 
     if isinstance(queries, (str, bytes)):
         raise ValueError("queries must be a sequence of search strings")
-    items = list(queries)
+    try:
+        items = list(queries)
+    except TypeError:
+        raise ValueError("queries must be a sequence of search strings") from None
     if not 1 <= len(items) <= MAX_QUERIES:
         raise ValueError(f"queries must contain between 1 and {MAX_QUERIES} entries")
     normalized: list[str] = []
@@ -83,19 +86,19 @@ class DependencyFact(StrictModel):
     spec: str | None = None
     ecosystem: Ecosystem
     scope: DependencyScope = "unknown"
-    source: str = ""
+    source: str
 
 
 class RuntimeFact(StrictModel):
     name: RuntimeName
     spec: str | None = None
-    source: str = ""
+    source: str
 
 
 class ScriptFact(StrictModel):
     name: str
     command: str
-    source: str = ""
+    source: str
 
 
 class ManifestSummary(StrictModel):
