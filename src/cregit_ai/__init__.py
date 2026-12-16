@@ -1,2 +1,7 @@
 def main() -> None:
-    print("Hello from cregit-ai!")
+    from .server import main as server_main
+
+    server_main()
+
+
+__all__ = ["main"]

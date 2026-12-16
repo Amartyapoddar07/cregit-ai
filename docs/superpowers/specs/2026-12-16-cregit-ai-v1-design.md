@@ -111,7 +111,7 @@ All tool outputs are Pydantic models with extra fields forbidden on inputs. Core
 - `ManifestSummary`: `path`, `ecosystem`, `name`, `version`, `runtimes`, `dependencies`, `scripts`, `build_backend`, `warnings`.
 - `TextExcerpt`: `path`, `text`, `line_start`, `line_end`, `truncated`.
 - `InspectResult`: `candidate_id`, `repo`, `commit_sha`, `ecosystem`, `manifests`, `readme`, `warnings`.
-- `ProfileResult`: `manifest_paths`, `ecosystems`, `runtimes`, `dependencies`, `warnings`. `dependencies` is a bounded list of compact dependency facts: `name`, `spec`, `scope`, `ecosystem`, `source`.
+- `ProfileResult`: `manifest_paths: list[str]`, `ecosystems: list[Ecosystem]`, `runtimes: list[str]`, `dependencies: list[DependencyFact]`, `warnings: list[str]`.
 - `SetupStep`: `command`, `source`, `origin` (`readme` or `manifest`).
 - `EnvVar`: `name`, `required: bool | None`, `purpose: str | None`, `source`. Values are never represented.
 - `EntryPoint`: `name`, `kind` (`function`, `class`, `module`, `bin`, `export`), `path`, `line`, `signature`.
