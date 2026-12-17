@@ -347,3 +347,77 @@ def test_prompt_injection_stays_quoted_excerpt_text_only():
     env = extract_env_vars(files)
     assert [e.name for e in env] == ["API_KEY"]
     assert "topsecret" not in json.dumps([e.model_dump() for e in env])
+
+
+def test_heading_assignment_and_url_never_leak_into_purpose():
+    readme = "\n".join(
+        [
+            "# API_KEY=supersecret",  # line 1
+            "TOKEN=another-secret",  # line 2
+            "## Configure DATABASE_URL=postgres://user:password@host/db",  # line 3
+            'os.getenv("ENV_KEY")',  # line 4
+            "PLAIN_KEY=plain-secret",  # line 5
+        ]
+    )
+    env = extract_env_vars({"README.md": readme})
+    assert {e.name for e in env} == {
+        "API_KEY",
+        "TOKEN",
+        "DATABASE_URL",
+        "ENV_KEY",
+        "PLAIN_KEY",
+    }
+    dumped = json.dumps([e.model_dump() for e in env])
+    for sensitive in (
+        "supersecret",
+        "another-secret",
+        "postgres://",
+        "password",
+        "plain-secret",
+    ):
+        assert sensitive not in dumped
+    assert all(e.purpose is None for e in env)
+
+
+def test_plain_heading_still_sets_safe_purpose():
+    readme = "# Setup\nSet SAFE_KEY=hidden-value\n"
+    env = extract_env_vars({"README.md": readme})
+    assert [e.name for e in env] == ["SAFE_KEY"]
+    assert env[0].purpose == "Setup"
+    assert "hidden-value" not in json.dumps([e.model_dump() for e in env])
+
+
+def test_nested_matching_sections_are_not_duplicated():
+    readme = "\n".join(
+        [
+            "# Install",  # line 1
+            "outer instructions",  # line 2
+            "## Usage",  # line 3
+            "inner instructions",  # line 4
+        ]
+    )
+    excerpts = readme_excerpts({"README.md": readme}, max_sections=2)
+    assert len(excerpts) == 1
+    assert excerpts[0].line_start == 1
+    assert excerpts[0].line_end == 4
+    assert "# Install" in excerpts[0].text
+    assert "## Usage" in excerpts[0].text
+    assert excerpts[0].truncated is False
+
+
+def test_internal_extraction_caps_are_enforced():
+    fence_lines = ["# Setup", "```sh"]
+    fence_lines.extend(f"$ command-{index}" for index in range(205))
+    fence_lines.append("```")
+    steps = extract_commands({"README.md": "\n".join(fence_lines)})
+    assert len(steps) == 200
+    assert steps[0].command == "command-0"
+    assert steps[-1].command == "command-199"
+
+    env_lines = [f"VAR_{index}=secret-{index}" for index in range(105)]
+    env = extract_env_vars({".env.example": "\n".join(env_lines)})
+    assert len(env) == 100
+    assert env[0].name == "VAR_0"
+    assert env[-1].name == "VAR_99"
+    dumped = json.dumps([e.model_dump() for e in env])
+    assert "secret-0" not in dumped

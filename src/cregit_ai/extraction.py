@@ -58,6 +58,8 @@ _PROCESS_ENV_RE = re.compile(
     r"process\.env\.([A-Z][A-Z0-9_]*)(?![A-Za-z0-9_])"
 )
 
+# Hard internal bounds keep evidence compact; these are deliberately not
+# caller-configurable.
 _MAX_COMMANDS = 200
 _MAX_ENV_VARS = 100
 _MAX_PURPOSE_CHARS = 120
@@ -143,8 +145,12 @@ def _matched_sections(
     lines: list[str], headings: list[tuple[int, int, str]]
 ) -> list[tuple[int, int, str]]:
     sections: list[tuple[int, int, str]] = []
+    covered_until = -1
     for position, (index, level, title) in enumerate(headings):
         if not _heading_matches(title):
+            continue
+        # A nested matched heading is already contained in the parent excerpt.
+        if index < covered_until:
             continue
         end = len(lines)
         for next_index, next_level, _ in headings[position + 1 :]:
@@ -152,6 +158,7 @@ def _matched_sections(
                 end = next_index
                 break
         sections.append((index, end, title))
+        covered_until = end
     return sections
 
 
@@ -291,6 +298,15 @@ def _env_example_occurrences(
     return occurrences
 
 
+def _safe_purpose(title: str) -> str | None:
+    """Return bounded heading text only when it cannot contain an RHS value."""
+
+    text = title.strip()
+    if not text or "=" in text or "://" in text:
+        return None
+    return text[:_MAX_PURPOSE_CHARS]
+
+
 def _readme_env_occurrences(
     path: str, content: str
 ) -> list[tuple[str, int, int, str, str | None]]:
@@ -301,9 +317,6 @@ def _readme_env_occurrences(
     occurrences: list[tuple[str, int, int, str, str | None]] = []
     current_heading: str | None = None
     for index, line in enumerate(lines):
-        if index in headings_by_line:
-            title = headings_by_line[index].strip()
-            current_heading = title[:_MAX_PURPOSE_CHARS] if title else None
         found: list[tuple[int, str]] = []
         for pattern in (_ASSIGN_RE, _GETENV_RE, _ENVIRON_RE, _PROCESS_ENV_RE):
             for match in pattern.finditer(line):
@@ -313,6 +326,10 @@ def _readme_env_occurrences(
             occurrences.append(
                 (path, index + 1, column, name, current_heading)
             )
+        # Update purpose only after matching this line, so a heading line can
+        # never use its own title as purpose for variables it declares.
+        if index in headings_by_line:
+            current_heading = _safe_purpose(headings_by_line[index])
     return occurrences
 
 
