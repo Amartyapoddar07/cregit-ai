@@ -558,7 +558,6 @@ class Engine:
         warnings.update(snapshot.warnings)
         warnings.update(record.candidate.warnings)
 
-        readme_excerpts(files)
         env = extract_env_vars(files)
 
         setup_steps: list[SetupStep] = []

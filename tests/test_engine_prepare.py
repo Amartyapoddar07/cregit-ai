@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,17 +18,30 @@ from cregit_ai.models import (
     Candidate,
     CandidateRecord,
     Constraints,
+    DependencyFact,
     EntryPoint,
     EnvVar,
     Finding,
     LicenseEvidence,
+    ManifestSummary,
     PackageRef,
     PreparedResult,
+    RuntimeFact,
+    ScriptFact,
     SetupStep,
     Snapshot,
     TargetProfile,
 )
 from cregit_ai.staging import CloneError, GitUnavailable, SnapshotTooLarge
+
+_CREATED_TEMP_DIRS: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_temp_dirs():
+    yield
+    while _CREATED_TEMP_DIRS:
+        shutil.rmtree(_CREATED_TEMP_DIRS.pop(), ignore_errors=True)
 
 
 class FakeGitHub:
@@ -119,6 +133,7 @@ def make_engine(
 ):
     if tmp_path is None:
         tmp_path = Path(tempfile.mkdtemp(prefix="cregit-prepare-test-"))
+        _CREATED_TEMP_DIRS.append(tmp_path)
     settings = Settings(
         cache_root=tmp_path / "cache",
         github_token=None,
@@ -538,6 +553,114 @@ def test_fit_prepare_keeps_findings_and_warnings_when_they_alone_overflow():
     assert len(compact_json(fitted)) > PREPARE_MAX_BYTES
 
 
+def test_fit_prepare_preserves_target_profile_when_findings_overflow():
+    target_manifest = ManifestSummary(
+        path="pyproject.toml",
+        ecosystem="python",
+        name="app",
+        version="1.0.0",
+        runtimes=[
+            RuntimeFact(name="python", spec=">=3.11", source="pyproject.toml")
+        ],
+        dependencies=[
+            DependencyFact(
+                name="requests",
+                spec=">=2",
+                ecosystem="python",
+                scope="runtime",
+                source="pyproject.toml",
+            )
+        ],
+        scripts=[
+            ScriptFact(
+                name="serve",
+                command="python -m app",
+                source="pyproject.toml",
+            )
+        ],
+        warnings=["target_warning"],
+    )
+    findings = [
+        Finding(
+            code=f"finding_{index:03d}",
+            severity="warning",
+            detail="Long deterministic detail " * 8,
+            source="fixture",
+        )
+        for index in range(20)
+    ]
+    original = _prepare_fixture(
+        target=TargetProfile(
+            manifests=[target_manifest],
+            ecosystems=["python"],
+            runtimes=["python"],
+        ),
+        entrypoints=[],
+        env=[],
+        install=[],
+        packages=[],
+        findings=findings,
+        warnings=["keep_warning"],
+    )
+    assert len(compact_json(original)) > PREPARE_MAX_BYTES
+    fitted = fit_prepare(original)
+    assert fitted.target == original.target
+    assert fitted.target.manifests[0].dependencies == target_manifest.dependencies
+    assert fitted.target.manifests[0].scripts == target_manifest.scripts
+    assert fitted.findings == findings
+    assert fitted.warnings == ["keep_warning"]
+
+
+def test_fit_prepare_does_not_trim_large_target_manifests():
+    target_manifest = ManifestSummary(
+        path="pyproject.toml",
+        ecosystem="python",
+        name="app",
+        version="1.0.0",
+        runtimes=[
+            RuntimeFact(name="python", spec=">=3.11", source="pyproject.toml")
+        ],
+        dependencies=[
+            DependencyFact(
+                name=f"dependency-with-long-name-{index:03d}",
+                spec=">=1.0.0,<2.0.0",
+                ecosystem="python",
+                scope="runtime",
+                source="pyproject.toml",
+            )
+            for index in range(60)
+        ],
+        scripts=[
+            ScriptFact(
+                name="serve",
+                command="python -m app",
+                source="pyproject.toml",
+            )
+        ],
+        warnings=["target_warning"],
+    )
+    original = _prepare_fixture(
+        target=TargetProfile(
+            manifests=[target_manifest],
+            ecosystems=["python"],
+            runtimes=["python"],
+        ),
+        entrypoints=[],
+        env=[],
+        install=[],
+        packages=[],
+        findings=[],
+        warnings=["keep_warning"],
+    )
+    assert len(compact_json(original)) > PREPARE_MAX_BYTES
+    fitted = fit_prepare(original)
+    assert fitted.target == original.target
+    assert len(fitted.target.manifests[0].dependencies) == 60
+    assert fitted.target.manifests[0].scripts == target_manifest.scripts
+    assert fitted.findings == []
+    assert fitted.warnings == ["keep_warning"]
+
+
 async def test_prepare_compacts_large_fixture_under_1350_bytes(tmp_path):
     target = tmp_path / "app"
     target.mkdir()
@@ -577,7 +700,11 @@ async def test_prepare_compacts_large_fixture_under_1350_bytes(tmp_path):
     assert any(finding.code == "build_runs_code" for finding in result.findings)
     assert "multiple_packages" in result.warnings
     assert "topsecretvalue" not in dumped and "another-secret" not in dumped
-    assert 1 <= len(result.packages) <= 3
+    assert [package.name for package in result.packages] == [
+        "web",
+        "lib",
+        "requirements",
+    ]
     assert result.warnings == sorted(set(result.warnings))
 
 

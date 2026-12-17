@@ -143,8 +143,8 @@ def fit_prepare(result: PreparedResult) -> PreparedResult:
 
     Order: drop entry points from the end, clear optional environment detail
     and then drop environment entries from the end, drop README setup steps
-    from the end, trim package references to two, and finally trim target
-    manifest dependency/script detail. Findings and warnings are always kept.
+    from the end, then trim package references to two. Target profile, findings,
+    and warnings are always kept unchanged.
     """
 
     current = result.model_copy(deep=True)
@@ -190,48 +190,6 @@ def fit_prepare(result: PreparedResult) -> PreparedResult:
 
     if not _within(current, PREPARE_MAX_BYTES) and len(current.packages) > 2:
         current = current.model_copy(update={"packages": current.packages[:2]})
-
-    while not _within(current, PREPARE_MAX_BYTES):
-        trimmed = False
-        manifests = list(current.target.manifests)
-        for index in range(len(manifests) - 1, -1, -1):
-            dependencies = manifests[index].dependencies
-            if dependencies:
-                manifests[index] = manifests[index].model_copy(
-                    update={"dependencies": dependencies[:-1]}
-                )
-                current = current.model_copy(
-                    update={
-                        "target": current.target.model_copy(
-                            update={"manifests": manifests}
-                        )
-                    }
-                )
-                trimmed = True
-                break
-        if not trimmed:
-            break
-
-    while not _within(current, PREPARE_MAX_BYTES):
-        trimmed = False
-        manifests = list(current.target.manifests)
-        for index in range(len(manifests) - 1, -1, -1):
-            scripts = manifests[index].scripts
-            if scripts:
-                manifests[index] = manifests[index].model_copy(
-                    update={"scripts": scripts[:-1]}
-                )
-                current = current.model_copy(
-                    update={
-                        "target": current.target.model_copy(
-                            update={"manifests": manifests}
-                        )
-                    }
-                )
-                trimmed = True
-                break
-        if not trimmed:
-            break
 
     return current
 
