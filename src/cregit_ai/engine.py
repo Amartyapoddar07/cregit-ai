@@ -8,7 +8,7 @@ from inspect import isawaitable
 from pathlib import Path
 from typing import Any
 
-from .budget import fit_discovery, fit_inspect, fit_profile
+from .budget import fit_discovery, fit_inspect, fit_prepare, fit_profile
 from .cache import (
     CacheError,
     CandidateExpired,
@@ -18,7 +18,13 @@ from .cache import (
 )
 from .compatibility import license_status
 from .config import Settings
-from .extraction import readme_excerpts
+from .extraction import (
+    build_findings,
+    extract_commands,
+    extract_env_vars,
+    extract_entrypoints,
+    readme_excerpts,
+)
 from .github import (
     BudgetExhausted,
     GitHubClient,
@@ -43,11 +49,22 @@ from .models import (
     InspectResult,
     LicenseEvidence,
     ManifestSummary,
+    PackageRef,
+    PreparedResult,
     ProfileResult,
+    SetupStep,
+    TargetProfile,
     validate_queries,
 )
 from .profiler import InvalidWorkspaceRoot, profile_workspace
-from .staging import RepoSnapshotCache, SubprocessGitRunner
+from .staging import (
+    CloneError,
+    GitUnavailable,
+    RepoSnapshotCache,
+    SnapshotTooLarge,
+    StagingError,
+    SubprocessGitRunner,
+)
 
 _INVALID_TARGET_MESSAGE = "target_component_path must be an existing directory."
 _CANDIDATE_NOT_FOUND_MESSAGE = (
@@ -56,6 +73,10 @@ _CANDIDATE_NOT_FOUND_MESSAGE = (
 )
 _CANDIDATE_EXPIRED_MESSAGE = "Candidate expired; call cregit_discover again."
 _CACHE_ERROR_MESSAGE = "Candidate cache operation failed."
+_GIT_UNAVAILABLE_MESSAGE = "git is required for preparation but was not found."
+_CLONE_FAILED_MESSAGE = "Repository snapshot could not be fetched."
+_SNAPSHOT_TOO_LARGE_MESSAGE = "Repository snapshot exceeds the cache size limit."
+_MULTIPLE_PACKAGES_WARNING = "multiple_packages"
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -453,6 +474,151 @@ class Engine:
         )
         return fit_inspect(result)
 
+    async def prepare(
+        self, candidate_id: str, target_component_path: str
+    ) -> PreparedResult:
+        try:
+            record = self.store.get(candidate_id)
+        except CandidateNotFound:
+            raise EngineError(
+                "candidate_not_found", _CANDIDATE_NOT_FOUND_MESSAGE
+            ) from None
+        except CandidateExpired:
+            raise EngineError(
+                "candidate_expired", _CANDIDATE_EXPIRED_MESSAGE
+            ) from None
+        except CacheError:
+            raise EngineError("cache_error", _CACHE_ERROR_MESSAGE) from None
+
+        root = _resolve_target(target_component_path)
+        try:
+            workspace = profile_workspace(root)
+        except InvalidWorkspaceRoot:
+            raise _invalid_target() from None
+
+        target_manifests = sorted(
+            workspace.manifests, key=lambda manifest: manifest.path
+        )
+        target_ecosystems = sorted(
+            {manifest.ecosystem for manifest in target_manifests}
+        )
+        target_runtimes = sorted(
+            {
+                runtime.name
+                for manifest in target_manifests
+                for runtime in manifest.runtimes
+            }
+        )
+        target = TargetProfile(
+            manifests=target_manifests,
+            ecosystems=target_ecosystems,
+            runtimes=target_runtimes,
+        )
+
+        try:
+            snapshot = self.snapshots.load(
+                record.repo_id, record.repo, record.commit_sha
+            )
+            if isawaitable(snapshot):
+                snapshot = await snapshot
+        except GitUnavailable:
+            raise EngineError(
+                "git_unavailable", _GIT_UNAVAILABLE_MESSAGE
+            ) from None
+        except SnapshotTooLarge:
+            raise EngineError(
+                "snapshot_too_large", _SNAPSHOT_TOO_LARGE_MESSAGE
+            ) from None
+        except CloneError:
+            raise EngineError("clone_failed", _CLONE_FAILED_MESSAGE) from None
+        except StagingError:
+            raise EngineError("clone_failed", _CLONE_FAILED_MESSAGE) from None
+
+        files = snapshot.files
+        manifest_paths = sorted(
+            path for path in files if is_manifest_path(path)
+        )
+        manifests: list[ManifestSummary] = []
+        for path in manifest_paths:
+            summary = parse_manifest(path, files[path])
+            if summary is None:
+                continue
+            if summary.warnings:
+                summary = summary.model_copy(
+                    update={"warnings": sorted(set(summary.warnings))}
+                )
+            manifests.append(summary)
+        manifests.sort(key=lambda manifest: manifest.path)
+
+        warnings: set[str] = set(workspace.warnings)
+        for manifest in target_manifests:
+            warnings.update(manifest.warnings)
+        for manifest in manifests:
+            warnings.update(manifest.warnings)
+        warnings.update(snapshot.warnings)
+        warnings.update(record.candidate.warnings)
+
+        readme_excerpts(files)
+        env = extract_env_vars(files)
+
+        setup_steps: list[SetupStep] = []
+        seen_steps: set[tuple[str, str, str]] = set()
+        for step in extract_commands(files):
+            key = (step.command, step.source, step.origin)
+            if key in seen_steps:
+                continue
+            seen_steps.add(key)
+            setup_steps.append(step)
+        for manifest in manifests:
+            for script in manifest.scripts:
+                step = SetupStep(
+                    command=script.command,
+                    source=script.source,
+                    origin="manifest",
+                )
+                key = (step.command, step.source, step.origin)
+                if key in seen_steps:
+                    continue
+                seen_steps.add(key)
+                setup_steps.append(step)
+
+        entrypoints, entrypoint_warnings = extract_entrypoints(files, manifests)
+        warnings.update(entrypoint_warnings)
+
+        packages = [_package_ref(manifest) for manifest in manifests]
+        if len(packages) > 2:
+            warnings.add(_MULTIPLE_PACKAGES_WARNING)
+
+        target_runtime_facts = [
+            runtime
+            for manifest in target_manifests
+            for runtime in manifest.runtimes
+        ]
+        findings = build_findings(
+            files=files,
+            manifests=manifests,
+            license_expression=record.candidate.license.spdx,
+            constraints=record.constraints,
+            target_runtimes=target_runtime_facts,
+            commands=setup_steps,
+        )
+
+        result = PreparedResult(
+            candidate_id=record.candidate_id,
+            repo=record.repo,
+            commit_sha=record.commit_sha,
+            license=record.candidate.license.model_copy(deep=True),
+            packages=packages,
+            target=target,
+            install=setup_steps,
+            env=env,
+            entrypoints=entrypoints,
+            findings=findings,
+            warnings=sorted(warnings),
+            untrusted=True,
+        )
+        return fit_prepare(result)
+
     async def aclose(self) -> None:
         close = getattr(self.github, "aclose", None)
         if not callable(close):
@@ -463,6 +629,28 @@ class Engine:
                 await result
         except Exception:
             return
+
+
+def _package_ref(manifest: ManifestSummary) -> PackageRef:
+    name = manifest.name
+    if not name:
+        normalized = manifest.path.replace("\\", "/")
+        parts = [part for part in normalized.split("/") if part and part != "."]
+        if len(parts) > 1:
+            name = parts[-2]
+        else:
+            stem = parts[-1] if parts else normalized
+            for suffix in (".toml", ".json", ".txt"):
+                if stem.lower().endswith(suffix):
+                    stem = stem[: -len(suffix)]
+                    break
+            name = stem or manifest.path or "package"
+    return PackageRef(
+        name=name,
+        version=manifest.version,
+        ecosystem=manifest.ecosystem,
+        manifest=manifest.path,
+    )
 
 
 def _is_safe_tree_path(path: Any) -> bool:

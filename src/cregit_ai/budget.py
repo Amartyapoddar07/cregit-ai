@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from .models import DiscoveryResult, InspectResult, ProfileResult
+from .models import DiscoveryResult, InspectResult, PreparedResult, ProfileResult
 
 PROFILE_MAX_BYTES = 650
 DISCOVERY_MAX_BYTES = 650
@@ -138,6 +138,104 @@ def fit_inspect(result: InspectResult) -> InspectResult:
     return current
 
 
+def fit_prepare(result: PreparedResult) -> PreparedResult:
+    """Compact a prepared blueprint while never dropping findings or warnings.
+
+    Order: drop entry points from the end, clear optional environment detail
+    and then drop environment entries from the end, drop README setup steps
+    from the end, trim package references to two, and finally trim target
+    manifest dependency/script detail. Findings and warnings are always kept.
+    """
+
+    current = result.model_copy(deep=True)
+    if _within(current, PREPARE_MAX_BYTES):
+        return current
+
+    entrypoints = list(current.entrypoints)
+    while entrypoints and not _within(current, PREPARE_MAX_BYTES):
+        entrypoints = entrypoints[:-1]
+        current = current.model_copy(update={"entrypoints": entrypoints})
+
+    if not _within(current, PREPARE_MAX_BYTES) and any(
+        item.purpose is not None or item.required is not None
+        for item in current.env
+    ):
+        env = [
+            item.model_copy(update={"purpose": None, "required": None})
+            if item.purpose is not None or item.required is not None
+            else item
+            for item in current.env
+        ]
+        current = current.model_copy(update={"env": env})
+
+    env = list(current.env)
+    while env and not _within(current, PREPARE_MAX_BYTES):
+        env = env[:-1]
+        current = current.model_copy(update={"env": env})
+
+    install = list(current.install)
+    while not _within(current, PREPARE_MAX_BYTES):
+        readme_index = next(
+            (
+                index
+                for index in range(len(install) - 1, -1, -1)
+                if install[index].origin == "readme"
+            ),
+            None,
+        )
+        if readme_index is None:
+            break
+        install = install[:readme_index] + install[readme_index + 1 :]
+        current = current.model_copy(update={"install": install})
+
+    if not _within(current, PREPARE_MAX_BYTES) and len(current.packages) > 2:
+        current = current.model_copy(update={"packages": current.packages[:2]})
+
+    while not _within(current, PREPARE_MAX_BYTES):
+        trimmed = False
+        manifests = list(current.target.manifests)
+        for index in range(len(manifests) - 1, -1, -1):
+            dependencies = manifests[index].dependencies
+            if dependencies:
+                manifests[index] = manifests[index].model_copy(
+                    update={"dependencies": dependencies[:-1]}
+                )
+                current = current.model_copy(
+                    update={
+                        "target": current.target.model_copy(
+                            update={"manifests": manifests}
+                        )
+                    }
+                )
+                trimmed = True
+                break
+        if not trimmed:
+            break
+
+    while not _within(current, PREPARE_MAX_BYTES):
+        trimmed = False
+        manifests = list(current.target.manifests)
+        for index in range(len(manifests) - 1, -1, -1):
+            scripts = manifests[index].scripts
+            if scripts:
+                manifests[index] = manifests[index].model_copy(
+                    update={"scripts": scripts[:-1]}
+                )
+                current = current.model_copy(
+                    update={
+                        "target": current.target.model_copy(
+                            update={"manifests": manifests}
+                        )
+                    }
+                )
+                trimmed = True
+                break
+        if not trimmed:
+            break
+
+    return current
+
+
 __all__ = [
     "DISCOVERY_MAX_BYTES",
     "INSPECT_MAX_BYTES",
@@ -146,5 +244,6 @@ __all__ = [
     "compact_json",
     "fit_discovery",
     "fit_inspect",
+    "fit_prepare",
     "fit_profile",
 ]
