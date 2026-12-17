@@ -19,9 +19,44 @@ from .models import (
 Status = Literal["satisfied", "violated", "unknown", "not_applicable"]
 
 _TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9][A-Za-z0-9.\-+]*|\S")
-_IDENTIFIER_SHAPE_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]*$")
-_VERSIONED_SHAPE_RE = re.compile(r"^[A-Z][A-Za-z0-9]*-[0-9]+(\.[0-9]+)?(-(only|or-later))?$")
 _OPERATORS = {"AND", "OR", "WITH"}
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-+]*$")
+
+# Common SPDX identifiers recognized in deny-only mode when no allow-list is
+# present.  Mixed-case IDs cannot be distinguished by shape alone, so a small
+# conservative known set is used rather than guessing.
+_KNOWN_DENY_ONLY_IDS = {
+    "0bsd",
+    "agpl-3.0-only",
+    "agpl-3.0-or-later",
+    "apache-1.1",
+    "apache-2.0",
+    "artistic-2.0",
+    "bsd-2-clause",
+    "bsd-3-clause",
+    "bsd-4-clause",
+    "bsl-1.0",
+    "cc-by-4.0",
+    "cc-by-sa-4.0",
+    "cc0-1.0",
+    "epl-2.0",
+    "eupl-1.2",
+    "gpl-2.0-only",
+    "gpl-2.0-or-later",
+    "gpl-3.0-only",
+    "gpl-3.0-or-later",
+    "isc",
+    "lgpl-2.1-only",
+    "lgpl-2.1-or-later",
+    "lgpl-3.0-only",
+    "lgpl-3.0-or-later",
+    "mit",
+    "mpl-1.1",
+    "mpl-2.0",
+    "unlicense",
+    "wtfpl",
+    "zlib",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -69,9 +104,13 @@ def _parse_spdx_tokens(tokens: list[str]):
         node = parse_atom()
         if peek() == "WITH":
             consume()
+            if node[0] != "LICENSE":
+                raise _ParseError("WITH requires a simple license identifier")
             exc = consume()
-            if exc in _OPERATORS or exc in ("(", ")") or not re.match(
-                r"^[A-Za-z0-9][A-Za-z0-9.\-+]*$", exc
+            if (
+                exc in _OPERATORS
+                or exc in ("(", ")")
+                or not _IDENTIFIER_RE.match(exc)
             ):
                 raise _ParseError("invalid WITH exception")
             node = ("WITH", node, exc)
@@ -86,7 +125,7 @@ def _parse_spdx_tokens(tokens: list[str]):
             return inner
         if tok == ")" or tok in _OPERATORS:
             raise _ParseError("unexpected token")
-        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9.\-+]*$", tok):
+        if not _IDENTIFIER_RE.match(tok):
             raise _ParseError("invalid identifier")
         return ("LICENSE", tok)
 
@@ -123,16 +162,15 @@ def _identifier_status(token: str, allow_lower: set[str], deny_lower: set[str]) 
         return "unknown"
     if low in deny_lower:
         return "violated"
-    in_allow = low in allow_lower
     if allow_lower:
-        if in_allow:
-            return "satisfied"
-        return "violated"
-    # Deny-only mode: a syntactically SPDX-like known identifier that is not
-    # denied is acceptable; unusual/unknown names are left unknown.
-    if in_allow:
+        return "satisfied" if low in allow_lower else "violated"
+    # Deny-only mode: a non-denied identifier is accepted only when it is a
+    # recognizable SPDX-like name; otherwise stay conservative and unknown.
+    if low in _KNOWN_DENY_ONLY_IDS:
         return "satisfied"
-    if _IDENTIFIER_SHAPE_RE.match(token) or _VERSIONED_SHAPE_RE.match(token):
+    if re.match(r"^[A-Z][A-Z0-9.\-]*$", token) or re.match(
+        r"^[A-Z][A-Za-z0-9]*-[0-9]+(\.[0-9]+)?(-(only|or-later))?$", token
+    ):
         return "satisfied"
     return "unknown"
 
@@ -167,21 +205,23 @@ def _evaluate(node, allow_lower: set[str], deny_lower: set[str]) -> Status:
 def license_status(expression: Optional[str], constraints: Constraints) -> Status:
     """Conservative license-status check.
 
-    1.  No constraints -> ``not_applicable``.
-    2.  Missing / NOASSERTION / malformed syntax -> ``unknown``.
+    1.  Missing / NOASSERTION / malformed syntax -> ``unknown`` (still yields
+        a warning even when no constraints are supplied).
+    2.  No constraints on a parseable expression -> ``not_applicable``.
     3.  Deny takes precedence; allow-only requires each selected alternative to
         be allow-listed; OR is satisfied if any operand is satisfied; AND is
         satisfied only when every operand is satisfied.
     """
 
-    if not constraints.license_allow and not constraints.license_deny:
-        return "not_applicable"
     if expression is None or not isinstance(expression, str) or not expression.strip():
         return "unknown"
 
     node = _parse_license_expression(expression)
-    if node is None:
+    if node is None or node == ("UNKNOWN",):
         return "unknown"
+
+    if not constraints.license_allow and not constraints.license_deny:
+        return "not_applicable"
 
     allow_lower = {a.lower() for a in constraints.license_allow}
     deny_lower = {d.lower() for d in constraints.license_deny}
@@ -214,62 +254,123 @@ def license_finding(expression: Optional[str], constraints: Constraints) -> Opti
 # ---------------------------------------------------------------------------
 
 
+def _specifier_interval(spec):
+    """Return ((lower_version, lower_inclusive), (upper_version, upper_inclusive)).
+
+    Returns ``None`` for unsupported/ambiguous operators (including any
+    inequality ``!=`` and ``===``).  ``None`` inside a bound means unbounded.
+    """
+
+    from packaging.version import InvalidVersion, Version
+
+    op = spec.operator
+    raw = spec.version
+    try:
+        if op == "==":
+            if raw.endswith(".*"):
+                base = raw[:-2]
+                version = Version(base)
+                release = list(version.release)
+                if not release:
+                    return None
+                upper_release = release[:-1] + [release[-1] + 1]
+                upper = Version(".".join(str(part) for part in upper_release))
+                return ((version, True), (upper, False))
+            version = Version(raw)
+            return ((version, True), (version, True))
+        if op == "~=":
+            version = Version(raw)
+            release = list(version.release)
+            if len(release) < 2:
+                return None
+            prefix = release[:-1]
+            upper_release = prefix[:-1] + [prefix[-1] + 1]
+            upper = Version(".".join(str(part) for part in upper_release))
+            return ((version, True), (upper, False))
+        if op in (">=", ">"):
+            version = Version(raw)
+            return ((version, op == ">="), None)
+        if op in ("<=", "<"):
+            version = Version(raw)
+            return (None, (version, op == "<="))
+    except (InvalidVersion, ValueError, TypeError):
+        return None
+    return None
+
+
+def _merge_lower(current, candidate):
+    if candidate is None:
+        return current
+    if current is None:
+        return candidate
+    cur_version, cur_inclusive = current
+    new_version, new_inclusive = candidate
+    if new_version > cur_version:
+        return candidate
+    if new_version == cur_version:
+        return (cur_version, cur_inclusive and new_inclusive)
+    return current
+
+
+def _merge_upper(current, candidate):
+    if candidate is None:
+        return current
+    if current is None:
+        return candidate
+    cur_version, cur_inclusive = current
+    new_version, new_inclusive = candidate
+    if new_version < cur_version:
+        return candidate
+    if new_version == cur_version:
+        return (cur_version, cur_inclusive and new_inclusive)
+    return current
+
+
 def python_runtime_conflict(
     target_spec: Optional[str], candidate_spec: Optional[str]
 ) -> Optional[bool]:
     """Three-valued Python specifier conflict check.
 
     Returns True for a definite conflict, False for definite compatibility,
-    and None when either side is missing, malformed, or uses an ambiguous
-    operator (e.g. ``!=`` with a wildcard).
+    and None when either side is missing, malformed, or uses an unsupported
+    operator (e.g. ``!=`` or ``===``).
     """
 
-    from packaging.specifiers import SpecifierSet
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
     if target_spec is None or candidate_spec is None:
         return None
-
-    # Conservative: ``!=`` with a wildcard/glob is treated as indeterminate.
-    for raw in (target_spec, candidate_spec):
-        cleaned = raw.strip()
-        for op in (">=", "<=", "!=", ">", "<", "==", "~="):
-            if cleaned.startswith(op):
-                rest = cleaned[len(op):].strip()
-                if op == "!=" and ("*" in rest or "..." in rest):
-                    return None
-                break
+    if not isinstance(target_spec, str) or not isinstance(candidate_spec, str):
+        return None
+    if not target_spec.strip() or not candidate_spec.strip():
+        return None
 
     try:
         target_set = SpecifierSet(target_spec)
         candidate_set = SpecifierSet(candidate_spec)
-    except (ValueError, TypeError):
+    except (InvalidSpecifier, ValueError, TypeError):
         return None
     if not target_set or not candidate_set:
         return None
 
-    candidates: list[str] = ["3.10", "3.11", "3.12"]
+    lower = None
+    upper = None
     for spec_set in (target_set, candidate_set):
         for spec in spec_set:
-            if spec.version is not None:
-                candidates.append(str(spec.version))
-            if spec.version and "*" in str(spec.version):
-                continue
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for v in candidates:
-        if v not in seen:
-            seen.add(v)
-            ordered.append(v)
+            interval = _specifier_interval(spec)
+            if interval is None:
+                return None
+            lower = _merge_lower(lower, interval[0])
+            upper = _merge_upper(upper, interval[1])
 
-    for version in ordered:
-        try:
-            if version in target_set and version in candidate_set:
-                return False
-        except Exception:
-            continue
-    # If unsupported composite/glob operators make bucket testing unreliable,
-    # be conservative; simple lower/upper bounds are handled above.
-    return True
+    if lower is not None and upper is not None:
+        lower_version, lower_inclusive = lower
+        upper_version, upper_inclusive = upper
+        if lower_version > upper_version:
+            return True
+        if lower_version == upper_version and not (lower_inclusive and upper_inclusive):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -311,17 +412,20 @@ def runtime_finding(
                 source="runtime_finding",
             )
         if conflict is False:
+            if any_node:
+                return Finding(
+                    code="runtime_unverified",
+                    severity="warning",
+                    detail="Node runtime range requires manual review.",
+                    source="runtime_finding",
+                )
             return None
-        # Indeterminate python comparison: flag unverified if node evidence is
-        # present, otherwise remain silent rather than inventing conflict.
-        if any_node:
-            return Finding(
-                code="runtime_unverified",
-                severity="warning",
-                detail="Node runtime range requires manual review.",
-                source="runtime_finding",
-            )
-        return None
+        return Finding(
+            code="runtime_unverified",
+            severity="warning",
+            detail="Python runtime constraints could not be compared; manual review required.",
+            source="runtime_finding",
+        )
 
     if any_node:
         return Finding(
