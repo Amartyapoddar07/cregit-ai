@@ -1,7 +1,7 @@
 [project]
 name = "cregit-ai"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local MCP server for bounded, evidence-backed open-source component discovery and integration preparation"
 readme = "README.md"
 authors = [
     { name = "Amartya Poddar", email = "amartyapoddar77@gmail.com" }

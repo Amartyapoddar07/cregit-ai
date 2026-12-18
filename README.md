@@ -81,12 +81,13 @@ Add the server to `opencode.json`:
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "cregit-ai": {
-      "type": "local",
-      "command": ["uvx", "cregit-ai"],
-      "enabled": true,
-      "environment": {
-        "GITHUB_TOKEN": "{env:GITHUB_TOKEN}"
+    "servers": {
+      "cregit-ai": {
+        "type": "local",
+        "command": ["uvx", "cregit-ai"],
+        "environment": {
+          "GITHUB_TOKEN": "{env:GITHUB_TOKEN}"
+        }
       }
     }
   }
