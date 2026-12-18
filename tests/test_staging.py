@@ -25,20 +25,20 @@ SHA_C = "c" * 40
 MAX_TOTAL = 2 * 1024 * 1024
 
 
-def _ls_tree_output(entries: list[TreeEntry]) -> str:
+def _ls_tree_output(entries: list[TreeEntry], *, long: bool = False) -> str:
     chunks: list[str] = []
     for entry in entries:
         if entry.kind in {"file", "symlink"}:
             object_type = "blob"
-            size = str(entry.size)
+            size = f" {entry.size:>7}" if long else ""
         elif entry.kind == "submodule":
             object_type = "commit"
-            size = "-"
+            size = "       -" if long else ""
         else:
             object_type = "tree"
-            size = "-"
+            size = "       -" if long else ""
         chunks.append(
-            f"{entry.mode} {object_type} {'0' * 40} {size:>7}\t{entry.path}\x00"
+            f"{entry.mode} {object_type} {'0' * 40}{size}\t{entry.path}\x00"
         )
     return "".join(chunks)
 
@@ -87,7 +87,7 @@ class FakeGitRunner:
         if command == "rev-parse":
             stdout = f"{self.rev_parse_sha or self.sha}\n"
         elif command == "ls-tree":
-            stdout = _ls_tree_output(self.tree)
+            stdout = _ls_tree_output(self.tree, long="-l" in arg_list)
         elif command == "sparse-checkout":
             text = stdin or ""
             self.sparse_inputs.append(text)
@@ -414,8 +414,9 @@ def test_load_clones_fixed_https_remote_fetches_exact_sha_and_sparse_paths(
     assert fetch_args[-2:] == ["origin", SHA_A]
 
     ls_tree_args = next(args for args in args_list if "ls-tree" in args)
-    for flag in ("-r", "-l", "-z"):
+    for flag in ("-r", "-z"):
         assert flag in ls_tree_args
+    assert "-l" not in ls_tree_args
     assert ls_tree_args[-1] == "FETCH_HEAD"
 
     sparse_args = next(args for args in args_list if "sparse-checkout" in args)
@@ -641,6 +642,25 @@ def test_symlink_binary_and_non_utf8_files_are_never_returned(tmp_path):
 
     assert snapshot.files == {"README.md": "hello", "good.py": "print"}
     assert "SECRET" not in "".join(snapshot.files.values())
+    assert "unsafe_or_oversized_entries_skipped" in snapshot.warnings
+
+
+def test_oversized_file_is_skipped_after_sparse_checkout(tmp_path):
+    root = tmp_path / "cache"
+    tree = [
+        TreeEntry("README.md", 0, "100644", "file"),
+        TreeEntry("huge.py", 0, "100644", "file"),
+    ]
+    fake = FakeGitRunner(
+        tree,
+        {"README.md": "ok", "huge.py": "x" * (128 * 1024 + 1)},
+        sha=SHA_A,
+    )
+    cache = RepoSnapshotCache(root, 1024 * 1024, fake)
+
+    snapshot = cache.load(7, "Example/Project", SHA_A)
+
+    assert snapshot.files == {"README.md": "ok"}
     assert "unsafe_or_oversized_entries_skipped" in snapshot.warnings
 
 

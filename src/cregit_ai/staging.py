@@ -339,16 +339,22 @@ def _parse_ls_tree(output: str) -> list[TreeEntry]:
             raise CloneError("invalid git tree output")
         meta, path = record.split("\t", 1)
         fields = meta.split()
-        if len(fields) != 4:
+        if len(fields) not in {3, 4}:
             raise CloneError("invalid git tree output")
-        mode, object_type, _object_id, size_text = fields
+        mode, object_type, _object_id = fields[0], fields[1], fields[2]
+        size_text = fields[3] if len(fields) == 4 else None
         if object_type == "blob":
-            try:
-                size = int(size_text)
-            except ValueError:
-                raise CloneError("invalid git tree output") from None
-            if size < 0:
-                raise CloneError("invalid git tree output")
+            if size_text is None:
+                # A partial clone lists metadata without fetching blobs. Sizes
+                # are verified from the bounded sparse checkout before reading.
+                size = 0
+            else:
+                try:
+                    size = int(size_text)
+                except ValueError:
+                    raise CloneError("invalid git tree output") from None
+                if size < 0:
+                    raise CloneError("invalid git tree output")
             kind = "symlink" if mode == "120000" else "file"
         elif object_type == "commit":
             size = 0
@@ -640,8 +646,12 @@ class RepoSnapshotCache:
         if fetched != sha or not _SHA_RE.fullmatch(fetched):
             raise CloneError(_SHA_MISMATCH_MESSAGE)
 
+        # Do not pass -l: in a blob:none partial clone it forces Git to lazy
+        # fetch every blob just to report its size. Candidate paths are chosen
+        # from tree metadata, then file sizes are enforced while reading the
+        # bounded sparse checkout below.
         tree_output = self._run_git(
-            workdir, ["git", "ls-tree", "-r", "-l", "-z", "FETCH_HEAD"]
+            workdir, ["git", "ls-tree", "-r", "-z", "FETCH_HEAD"]
         )
         entries = _parse_ls_tree(tree_output)
         selected, selection_warnings = select_snapshot_paths(
