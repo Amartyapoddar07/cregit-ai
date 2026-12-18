@@ -30,21 +30,29 @@ def test_fixture_token_budgets():
     assert len(enc.encode(discovery.model_dump_json())) < 250
     assert len(enc.encode(prepared.model_dump_json())) < 600
 
-    # Profile fixture carries dependencies and at least one warning.
+    # Profile fixture carries dependencies and a real runtime warning code.
     assert profile.dependencies
-    assert profile.warnings
+    assert profile.warnings == ["unsupported_pyproject_layout"]
 
     # Discovery fixture has three candidates including one with a warning.
     assert len(discovery.candidates) == 3
-    assert any(candidate.warnings for candidate in discovery.candidates)
+    assert any("license_unknown" in candidate.warnings for candidate in discovery.candidates)
+    assert discovery.warnings == ["runtime_unverified"]
 
-    # Prepared fixture carries findings, warnings, packages, entry points, and
-    # observed setup commands in the untrusted blueprint.
+    # Prepared fixture carries representative runtime findings, warnings, two
+    # packages, entry points, and observed setup commands in the untrusted
+    # blueprint. Assert exact fixture cardinality so coverage cannot silently
+    # shrink.
     assert prepared.findings
-    assert prepared.warnings
+    assert [finding.code for finding in prepared.findings] == [
+        "license_denied",
+        "install_script_runs_code",
+        "remote_code_instruction",
+    ]
+    assert prepared.warnings == ["multiple_packages", "runtime_unverified"]
     assert len(prepared.packages) == 2
-    assert len(prepared.entrypoints) >= 2
-    assert len(prepared.install) >= 2
+    assert len(prepared.entrypoints) == 2
+    assert len(prepared.install) == 2
     assert prepared.untrusted is True
 
     # Fixtures are compact single-line JSON with no pretty-print whitespace,
