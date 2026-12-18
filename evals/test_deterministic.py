@@ -33,11 +33,14 @@ def test_fixture_token_budgets():
     # Profile fixture carries dependencies and a real runtime warning code.
     assert profile.dependencies
     assert profile.warnings == ["unsupported_pyproject_layout"]
+    assert profile.runtimes == ["python", "node"]
+    pytest_dep = next(dep for dep in profile.dependencies if dep.name == "pytest")
+    assert pytest_dep.scope == "optional"
 
     # Discovery fixture has three candidates including one with a warning.
     assert len(discovery.candidates) == 3
     assert any("license_unknown" in candidate.warnings for candidate in discovery.candidates)
-    assert discovery.warnings == ["runtime_unverified"]
+    assert discovery.warnings == ["license_unknown", "runtime_unverified"]
 
     # Prepared fixture carries representative runtime findings, warnings, two
     # packages, entry points, and observed setup commands in the untrusted

@@ -253,6 +253,92 @@ def test_select_snapshot_paths_includes_allowed_files_and_skips_unsupported():
     assert warnings == ["unsafe_or_oversized_entries_skipped"]
 
 
+def test_select_snapshot_paths_ignores_irrelevant_ordinary_files_without_warning():
+    entries = [
+        TreeEntry("README.md", 10, "100644", "file"),
+        TreeEntry("image.png", 20, "100644", "file"),
+        TreeEntry("script.sh", 20, "100644", "file"),
+        TreeEntry(".env", 20, "100644", "file"),
+        TreeEntry("src/app.ts", 20, "100644", "file"),
+        TreeEntry("docs/guide.md", 20, "100644", "file"),
+    ]
+    selected, warnings = select_snapshot_paths(
+        entries, max_files=64, max_total_bytes=MAX_TOTAL
+    )
+    assert selected == ["README.md"]
+    assert warnings == []
+
+    irrelevant_only, irrelevant_warnings = select_snapshot_paths(
+        [
+            TreeEntry("image.png", 20, "100644", "file"),
+            TreeEntry("script.sh", 20, "100644", "file"),
+            TreeEntry(".env", 20, "100644", "file"),
+            TreeEntry("src/app.ts", 20, "100644", "file"),
+        ],
+        max_files=64,
+        max_total_bytes=MAX_TOTAL,
+    )
+    assert irrelevant_only == []
+    assert irrelevant_warnings == []
+
+
+@pytest.mark.parametrize(
+    ("entries", "kwargs"),
+    [
+        (
+            [TreeEntry("../escape.py", 4, "100644", "file")],
+            {"max_files": 64, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [TreeEntry("link.py", 4, "120000", "symlink")],
+            {"max_files": 64, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [TreeEntry("sub", 0, "160000", "submodule")],
+            {"max_files": 64, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [TreeEntry("dir", 0, "040000", "dir")],
+            {"max_files": 64, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [TreeEntry("bad.py", -1, "100644", "file")],
+            {"max_files": 64, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [TreeEntry("huge.py", 128 * 1024 + 1, "100644", "file")],
+            {"max_files": 64, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [
+                TreeEntry("a.py", 10, "100644", "file"),
+                TreeEntry("a.py", 10, "100644", "file"),
+            ],
+            {"max_files": 64, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [
+                TreeEntry("a.py", 10, "100644", "file"),
+                TreeEntry("b.py", 10, "100644", "file"),
+            ],
+            {"max_files": 1, "max_total_bytes": MAX_TOTAL},
+        ),
+        (
+            [
+                TreeEntry("a.py", 60, "100644", "file"),
+                TreeEntry("b.py", 60, "100644", "file"),
+            ],
+            {"max_files": 10, "max_total_bytes": 100},
+        ),
+    ],
+)
+def test_select_snapshot_paths_warns_on_anomalous_oversized_or_truncated_entries(
+    entries, kwargs
+):
+    _, warnings = select_snapshot_paths(entries, **kwargs)
+    assert warnings == ["unsafe_or_oversized_entries_skipped"]
+
+
 def test_select_snapshot_paths_enforces_caps_without_duplicates():
     entries = [
         TreeEntry("b.py", 10, "100644", "file"),

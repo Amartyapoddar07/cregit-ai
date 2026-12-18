@@ -443,6 +443,8 @@ class Engine:
                         text = raw_fetched.get(path)
                         if isinstance(text, str):
                             fetched[path] = text
+                if any(path not in fetched for path in selected_paths):
+                    warnings.add("missing_files")
 
         manifest_paths = sorted(
             path for path in fetched if is_manifest_path(path)
@@ -686,10 +688,10 @@ def _select_inspect_paths(
         if not isinstance(path, str) or not path:
             skipped = True
             continue
+        if not _is_relevant_inspect_path(path):
+            continue
         if not _is_safe_tree_path(path):
             skipped = True
-            continue
-        if not _is_relevant_inspect_path(path):
             continue
         if path in seen:
             skipped = True

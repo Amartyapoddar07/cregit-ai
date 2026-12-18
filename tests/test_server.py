@@ -503,6 +503,45 @@ def test_main_closes_engine_when_build_server_fails(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_main_build_failure_not_masked_when_aclose_also_fails(
+    monkeypatch, capsys, caplog
+):
+    import logging
+
+    import cregit_ai.server as server_module
+
+    events: list[str] = []
+    engine = FakeEngine()
+
+    def failing_build(value):
+        events.append("build")
+        raise RuntimeError("build failed")
+
+    async def failing_aclose() -> None:
+        engine.closed += 1
+        events.append("close")
+        raise RuntimeError("cleanup failed secret-token")
+
+    monkeypatch.setattr(server_module.logging, "basicConfig", lambda **kwargs: None)
+    monkeypatch.setattr(server_module, "load_settings", lambda: object())
+    monkeypatch.setattr(server_module, "create_engine", lambda value: engine)
+    monkeypatch.setattr(server_module, "build_server", failing_build)
+    monkeypatch.setattr(engine, "aclose", failing_aclose)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(RuntimeError, match="build failed"):
+            server_module.main()
+
+    assert events == ["build", "close"]
+    assert engine.closed == 1
+    assert any("cleanup" in record.getMessage().lower() for record in caplog.records)
+    assert "secret-token" not in caplog.text
+    assert "Traceback" not in caplog.text
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "secret-token" not in captured.err
+
+
 def test_package_main_delegates_to_server_main(monkeypatch):
     import cregit_ai
     import cregit_ai.server as server_module

@@ -13,6 +13,7 @@ from cregit_ai.budget import PREPARE_MAX_BYTES, compact_json, fit_prepare
 from cregit_ai.cache import CacheError, CandidateStore
 from cregit_ai.config import Settings
 from cregit_ai.engine import Engine, EngineError
+from cregit_ai.github import TreeEntry
 from cregit_ai.models import (
     ActivityEvidence,
     Candidate,
@@ -32,7 +33,15 @@ from cregit_ai.models import (
     Snapshot,
     TargetProfile,
 )
-from cregit_ai.staging import CloneError, GitUnavailable, SnapshotTooLarge
+from cregit_ai.staging import (
+    MAX_SNAPSHOT_FILE_BYTES,
+    MAX_SNAPSHOT_FILES,
+    MAX_SNAPSHOT_TOTAL_BYTES,
+    CloneError,
+    GitUnavailable,
+    SnapshotTooLarge,
+    select_snapshot_paths,
+)
 
 _CREATED_TEMP_DIRS: list[Path] = []
 
@@ -297,6 +306,59 @@ async def test_prepare_preserves_profile_snapshot_and_entrypoint_warnings(tmp_pa
         "unsafe_or_oversized_entries_skipped",
     ):
         assert warning in result.warnings
+
+
+async def test_prepare_clean_snapshot_with_irrelevant_file_has_no_selection_warning(
+    tmp_path,
+):
+    target = tmp_path / "empty"
+    target.mkdir()
+
+    class SelectedSnapshots:
+        def __init__(self, entries, files):
+            self.entries = entries
+            self.files = files
+
+        def load(self, repo_id, repo, sha):
+            selected, warnings = select_snapshot_paths(
+                self.entries,
+                max_files=MAX_SNAPSHOT_FILES,
+                max_total_bytes=MAX_SNAPSHOT_TOTAL_BYTES,
+            )
+            return Snapshot(
+                commit_sha=sha,
+                files={path: self.files[path] for path in selected},
+                warnings=warnings,
+            )
+
+    clean = SelectedSnapshots(
+        [
+            TreeEntry("pyproject.toml", 100, "100644", "file"),
+            TreeEntry("image.png", 50, "100644", "file"),
+            TreeEntry("src/app.ts", 50, "100644", "file"),
+        ],
+        {"pyproject.toml": '[project]\nname="lib"\n'},
+    )
+    result = await make_engine(snapshots=clean).prepare("c_ok", str(target))
+    assert result.warnings == []
+    assert "unsafe_or_oversized_entries_skipped" not in result.warnings
+
+    oversized = SelectedSnapshots(
+        [
+            TreeEntry("pyproject.toml", 100, "100644", "file"),
+            TreeEntry(
+                "README.md",
+                MAX_SNAPSHOT_FILE_BYTES + 1,
+                "100644",
+                "file",
+            ),
+        ],
+        {"pyproject.toml": '[project]\nname="lib"\n'},
+    )
+    oversized_result = await make_engine(snapshots=oversized).prepare(
+        "c_ok", str(target)
+    )
+    assert "unsafe_or_oversized_entries_skipped" in oversized_result.warnings
 
 
 async def test_prepare_never_executes_candidate_code(tmp_path):

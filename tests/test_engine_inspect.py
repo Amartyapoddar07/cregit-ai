@@ -271,6 +271,95 @@ async def test_inspect_files_failure_returns_partial_result(tmp_path):
     assert engine.github.calls == 2
 
 
+async def test_inspect_warns_when_selected_files_missing_from_fetch(tmp_path):
+    tree = TreeResult(
+        [
+            TreeEntry("pyproject.toml", 10, "100644", "file"),
+            TreeEntry("README.md", 10, "100644", "file"),
+        ],
+        False,
+    )
+    engine = make_engine(
+        tmp_path,
+        tree=tree,
+        files={"pyproject.toml": '[project]\nname="demo"\n'},
+    )
+    engine.store.put(record("c_ok"))
+    result = await engine.inspect("c_ok")
+    assert [m.path for m in result.manifests] == ["pyproject.toml"]
+    assert result.readme == []
+    assert result.warnings == ["missing_files"]
+
+
+async def test_inspect_complete_fetch_does_not_warn_missing_files(tmp_path):
+    tree = TreeResult(
+        [TreeEntry("pyproject.toml", 10, "100644", "file")], False
+    )
+    engine = make_engine(
+        tmp_path,
+        tree=tree,
+        files={"pyproject.toml": '[project]\nname="demo"\n'},
+    )
+    engine.store.put(record("c_ok"))
+    result = await engine.inspect("c_ok")
+    assert "missing_files" not in result.warnings
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("response", [None, ["pyproject.toml"], "not-a-dict"])
+async def test_inspect_non_dict_fetch_response_warns_missing_files(
+    tmp_path, response
+):
+    tree = TreeResult([TreeEntry("README.md", 5, "100644", "file")], False)
+    engine = make_engine(
+        tmp_path,
+        tree=tree,
+        files=lambda paths, value=response: value,
+    )
+    engine.store.put(record("c_ok"))
+    result = await engine.inspect("c_ok")
+    assert result.warnings == ["missing_files", "missing_manifest"]
+
+
+async def test_inspect_irrelevant_unsafe_paths_do_not_trigger_truncation(tmp_path):
+    tree = TreeResult(
+        [
+            TreeEntry("pyproject.toml", 10, "100644", "file"),
+            TreeEntry("../notes.txt", 5, "100644", "file"),
+            TreeEntry("/etc/app.py", 5, "100644", "file"),
+        ],
+        False,
+    )
+    engine = make_engine(
+        tmp_path,
+        tree=tree,
+        files={"pyproject.toml": '[project]\nname="demo"\n'},
+    )
+    engine.store.put(record("c_ok"))
+    result = await engine.inspect("c_ok")
+    assert result.warnings == []
+    assert engine.github.files_calls[0][2] == ["pyproject.toml"]
+
+
+async def test_inspect_relevant_unsafe_paths_still_trigger_truncation(tmp_path):
+    tree = TreeResult(
+        [
+            TreeEntry("pyproject.toml", 10, "100644", "file"),
+            TreeEntry("../README.md", 5, "100644", "file"),
+        ],
+        False,
+    )
+    engine = make_engine(
+        tmp_path,
+        tree=tree,
+        files={"pyproject.toml": '[project]\nname="demo"\n'},
+    )
+    engine.store.put(record("c_ok"))
+    result = await engine.inspect("c_ok")
+    assert result.warnings == ["file_selection_truncated"]
+    assert engine.github.files_calls[0][2] == ["pyproject.toml"]
+
+
 async def test_inspect_caps_selected_files_at_64(tmp_path):
     entries = [
         TreeEntry(f"d{i:02d}/README.md", 5, "100644", "file") for i in range(70)

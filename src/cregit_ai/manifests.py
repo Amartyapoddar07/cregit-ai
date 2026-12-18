@@ -96,7 +96,11 @@ def _looks_remote_requirement(value: str) -> bool:
 
 
 def _looks_remote_npm_spec(value: str) -> bool:
-    return bool(_NPM_REMOTE_RE.match(value.strip()))
+    spec = value.strip()
+    lowered = spec.lower()
+    if lowered.startswith((".", "/", "file:", "link:", "workspace:")):
+        return False
+    return bool(_NPM_REMOTE_RE.match(spec))
 
 
 def _strip_inline_comment(line: str) -> str:

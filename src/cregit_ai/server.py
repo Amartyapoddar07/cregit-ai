@@ -174,7 +174,12 @@ def main() -> None:
     try:
         server = build_server(engine)
     except BaseException:
-        asyncio.run(engine.aclose())
+        try:
+            asyncio.run(engine.aclose())
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Engine cleanup failed after server build failure."
+            )
         raise
     asyncio.run(_serve(server, engine))
 

@@ -305,7 +305,6 @@ def select_snapshot_paths(
             continue
         priority = _classify_snapshot_path(entry.path)
         if priority is None:
-            skipped = True
             continue
         seen.add(entry.path)
         if entry.size > MAX_SNAPSHOT_FILE_BYTES:

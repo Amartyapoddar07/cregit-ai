@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from cregit_ai.extraction import (
+    _with_review,
+    build_findings,
     extract_commands,
     extract_env_vars,
     readme_excerpts,
 )
+from cregit_ai.manifests import parse_package_json
+from cregit_ai.models import Constraints, Finding
 
 
 def test_env_values_never_leave_the_server():
@@ -421,3 +427,85 @@ def test_internal_extraction_caps_are_enforced():
     assert env[-1].name == "VAR_99"
     dumped = json.dumps([e.model_dump() for e in env])
     assert "secret-0" not in dumped
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["./pkg", "../pkg", "./nested/pkg", "../nested/pkg"],
+)
+def test_local_npm_path_dependencies_are_not_remote(spec):
+    package = json.dumps({"name": "demo", "dependencies": {"dep": spec}})
+    manifest = parse_package_json("package.json", package)
+    findings = build_findings(
+        files={"package.json": package},
+        manifests=[manifest],
+        license_expression="MIT",
+        constraints=Constraints(),
+        target_runtimes=[],
+        commands=[],
+    )
+    assert "remote_dependency" not in manifest.warnings
+    assert [f for f in findings if f.code == "unpinned_remote_dependency"] == []
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["file:../pkg", "link:../pkg", "workspace:*"],
+)
+def test_local_npm_protocol_dependencies_are_not_remote(spec):
+    package = json.dumps({"name": "demo", "dependencies": {"dep": spec}})
+    manifest = parse_package_json("package.json", package)
+    findings = build_findings(
+        files={"package.json": package},
+        manifests=[manifest],
+        license_expression="MIT",
+        constraints=Constraints(),
+        target_runtimes=[],
+        commands=[],
+    )
+    assert "remote_dependency" not in manifest.warnings
+    assert [f for f in findings if f.code == "unpinned_remote_dependency"] == []
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "owner/repo#v1.2.3",
+        "github:owner/repo",
+        "git+https://example.com/dep.git#main",
+        "https://example.com/dep-1.0.0.tgz",
+    ],
+)
+def test_remote_npm_dependency_specs_still_emit_findings(spec):
+    package = json.dumps({"name": "demo", "dependencies": {"dep": spec}})
+    manifest = parse_package_json("package.json", package)
+    findings = build_findings(
+        files={"package.json": package},
+        manifests=[manifest],
+        license_expression="MIT",
+        constraints=Constraints(),
+        target_runtimes=[],
+        commands=[],
+    )
+    assert "remote_dependency" in manifest.warnings
+    remote = [f for f in findings if f.code == "unpinned_remote_dependency"]
+    assert len(remote) == 1
+
+
+def test_with_review_requires_word_boundary_and_ignores_preview():
+    preview = Finding(
+        code="review_probe",
+        severity="warning",
+        detail="Preview only.",
+        source="README.md",
+    )
+    updated = _with_review(preview)
+    assert updated.detail == "Preview only. Review required before use."
+
+    reviewed = Finding(
+        code="review_probe",
+        severity="warning",
+        detail="Manual review required.",
+        source="README.md",
+    )
+    assert _with_review(reviewed) is reviewed

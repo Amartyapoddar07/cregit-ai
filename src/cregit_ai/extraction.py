@@ -503,16 +503,23 @@ def _bounded_detail(value: str, limit: int = 240) -> str:
 
 
 def _is_remote_dependency(dependency: Any) -> bool:
+    spec = (
+        dependency.spec.strip()
+        if isinstance(dependency.spec, str)
+        else None
+    )
+    if spec is not None:
+        lowered = spec.lower()
+        if lowered.startswith((".", "/", "file:", "link:", "workspace:")):
+            return False
     for value in (dependency.name, dependency.spec):
         if isinstance(value, str) and _REMOTE_DEPENDENCY_RE.search(value):
             return True
-    if (
+    return (
         dependency.ecosystem == "npm"
-        and isinstance(dependency.spec, str)
-        and _NPM_SHORTHAND_RE.match(dependency.spec.strip())
-    ):
-        return True
-    return False
+        and spec is not None
+        and _NPM_SHORTHAND_RE.match(spec) is not None
+    )
 
 
 def _is_remote_command(command: str) -> bool:
@@ -527,8 +534,11 @@ def _is_remote_command(command: str) -> bool:
     )
 
 
+_REVIEW_WORD_RE = re.compile(r"\breview\b", re.IGNORECASE)
+
+
 def _with_review(finding: Finding) -> Finding:
-    if "review" in finding.detail.lower():
+    if _REVIEW_WORD_RE.search(finding.detail):
         return finding
     return finding.model_copy(
         update={"detail": f"{finding.detail} Review required before use."}
